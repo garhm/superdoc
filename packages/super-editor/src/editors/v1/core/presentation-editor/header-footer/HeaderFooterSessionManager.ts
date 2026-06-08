@@ -47,7 +47,6 @@ import {
 } from '../../header-footer/HeaderFooterRegistry.js';
 import { initHeaderFooterRegistry } from '../../header-footer/HeaderFooterRegistryInit.js';
 import { layoutPerRIdHeaderFooters } from '../../header-footer/HeaderFooterPerRidLayout.js';
-import type { FontResolver, HasFace } from '@superdoc/font-system';
 import {
   extractIdentifierFromConverter,
   getHeaderFooterType,
@@ -267,11 +266,6 @@ export type HeaderFooterSessionManagerOptions = {
     header?: number;
     footer?: number;
   };
-  /**
-   * Reads the owning document's current font-mapping signature, folded into header/footer
-   * paint-reuse versions so a runtime `fonts.map` change repaints them. Omitted => '' (default).
-   */
-  getFontSignature?: () => string;
 };
 
 /**
@@ -404,13 +398,9 @@ function refForVariant(
   return variant === 'odd' && refs?.default ? { refId: refs.default, matchedVariant: 'default' } : undefined;
 }
 
-function resolveResult(
-  result: HeaderFooterLayoutResult,
-  storyId?: string | null,
-  fontSignature = '',
-): ResolvedHeaderFooterLayout {
+function resolveResult(result: HeaderFooterLayoutResult, storyId?: string | null): ResolvedHeaderFooterLayout {
   const story = buildHeaderFooterStory(result.kind, storyId ?? String(result.type));
-  return resolveHeaderFooterLayout(result.layout, result.blocks, result.measures, story, fontSignature);
+  return resolveHeaderFooterLayout(result.layout, result.blocks, result.measures, story);
 }
 
 function shiftResolvedPaintItemY(item: ResolvedPaintItem, yOffset: number): ResolvedPaintItem {
@@ -638,7 +628,7 @@ export class HeaderFooterSessionManager {
   set headerLayoutResults(results: HeaderFooterLayoutResult[] | null) {
     this.#headerFooterLayoutSnapshotPending = true;
     this.#headerLayoutResults = results;
-    this.#resolvedHeaderLayouts = results ? results.map((result) => this.#resolveResult(result)) : null;
+    this.#resolvedHeaderLayouts = results ? results.map((result) => resolveResult(result)) : null;
   }
 
   /** Footer layout results */
@@ -650,7 +640,7 @@ export class HeaderFooterSessionManager {
   set footerLayoutResults(results: HeaderFooterLayoutResult[] | null) {
     this.#headerFooterLayoutSnapshotPending = true;
     this.#footerLayoutResults = results;
-    this.#resolvedFooterLayouts = results ? results.map((result) => this.#resolveResult(result)) : null;
+    this.#resolvedFooterLayouts = results ? results.map((result) => resolveResult(result)) : null;
   }
 
   /** Header layouts by rId */
@@ -799,8 +789,8 @@ export class HeaderFooterSessionManager {
     this.#headerFooterLayoutSnapshotPending = true;
     this.#headerLayoutResults = headerResults;
     this.#footerLayoutResults = footerResults;
-    this.#resolvedHeaderLayouts = headerResults ? headerResults.map((result) => this.#resolveResult(result)) : null;
-    this.#resolvedFooterLayouts = footerResults ? footerResults.map((result) => this.#resolveResult(result)) : null;
+    this.#resolvedHeaderLayouts = headerResults ? headerResults.map((result) => resolveResult(result)) : null;
+    this.#resolvedFooterLayouts = footerResults ? footerResults.map((result) => resolveResult(result)) : null;
   }
 
   /**
@@ -1776,11 +1766,6 @@ export class HeaderFooterSessionManager {
     };
   }
 
-  /** resolveResult, with this document's font signature folded into the paint-reuse versions. */
-  #resolveResult(result: HeaderFooterLayoutResult, storyId?: string | null): ResolvedHeaderFooterLayout {
-    return resolveResult(result, storyId, this.#options.getFontSignature?.() ?? '');
-  }
-
   /**
    * Layout per-rId header/footers for multi-section documents.
    */
@@ -1788,31 +1773,20 @@ export class HeaderFooterSessionManager {
     headerFooterInput: HeaderFooterInput,
     layout: Layout,
     sectionMetadata: SectionMetadata[],
-    fontResolver?: FontResolver,
-    hasFace?: HasFace,
-    effectiveSignature?: string,
   ): Promise<void> {
-    await layoutPerRIdHeaderFooters(
-      headerFooterInput,
-      layout,
-      sectionMetadata,
-      {
-        headerLayoutsByRId: this.#headerLayoutsByRId,
-        footerLayoutsByRId: this.#footerLayoutsByRId,
-      },
-      fontResolver,
-      hasFace,
-      effectiveSignature,
-    );
+    await layoutPerRIdHeaderFooters(headerFooterInput, layout, sectionMetadata, {
+      headerLayoutsByRId: this.#headerLayoutsByRId,
+      footerLayoutsByRId: this.#footerLayoutsByRId,
+    });
 
     // Rebuild resolved maps aligned 1:1 with the raw rId maps.
     this.#resolvedHeaderByRId.clear();
     for (const [key, result] of this.#headerLayoutsByRId) {
-      this.#resolvedHeaderByRId.set(key, this.#resolveResult(result, storyIdFromHeaderFooterLayoutKey(key)));
+      this.#resolvedHeaderByRId.set(key, resolveResult(result, storyIdFromHeaderFooterLayoutKey(key)));
     }
     this.#resolvedFooterByRId.clear();
     for (const [key, result] of this.#footerLayoutsByRId) {
-      this.#resolvedFooterByRId.set(key, this.#resolveResult(result, storyIdFromHeaderFooterLayoutKey(key)));
+      this.#resolvedFooterByRId.set(key, resolveResult(result, storyIdFromHeaderFooterLayoutKey(key)));
     }
   }
 
@@ -2196,11 +2170,16 @@ export class HeaderFooterSessionManager {
       return null;
     }
 
+    const tabLineEl = entry.el.classList.contains('superdoc-tab')
+      ? (entry.el.closest('.superdoc-line') as HTMLElement | null)
+      : null;
+    const topRect = tabLineEl?.getBoundingClientRect() ?? elementRect;
+
     const localX = (pos <= entry.pmStart ? elementRect.left : elementRect.right) - pageRect.left;
     return {
       pageIndex: context.region.pageIndex,
       x: localX / zoom,
-      y: context.region.pageIndex * bodyPageHeight + (elementRect.top - pageRect.top) / zoom,
+      y: context.region.pageIndex * bodyPageHeight + (topRect.top - pageRect.top) / zoom,
       width: 1,
       height: Math.max(1, elementRect.height / zoom),
     };
@@ -2474,7 +2453,7 @@ export class HeaderFooterSessionManager {
       );
     }
 
-    const freshResolvedLayout = this.#resolveResult(result, storyId);
+    const freshResolvedLayout = resolveResult(result, storyId);
     const freshPage = freshResolvedLayout.pages.find((page) => page.number === slotPageNumber);
     const freshItems = freshPage?.items;
     if (freshItems && freshItems.length === fragments.length) {

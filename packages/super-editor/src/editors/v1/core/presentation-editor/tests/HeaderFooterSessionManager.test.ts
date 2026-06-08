@@ -343,6 +343,37 @@ describe('HeaderFooterSessionManager', () => {
     expect(manager.computeSelectionRects(3, 7)).toEqual([{ pageIndex: 1, x: 60, y: 870, width: 200, height: 32 }]);
   });
 
+  it('anchors the tab caret Y to the line top in a header surface (not the bottom-aligned tab box)', async () => {
+    await setupWithZoom(1);
+
+    const pageElement = painterHost.querySelector('[data-page-index="1"]') as HTMLElement;
+    const surface = document.createElement('div');
+    surface.className = 'superdoc-page-header';
+    surface.innerHTML = `
+      <div class="superdoc-line">
+        <span data-pm-start="1" data-pm-end="6">hello</span>
+        <span class="superdoc-tab" data-pm-start="6" data-pm-end="7"></span>
+      </div>
+    `;
+    pageElement.appendChild(surface);
+
+    const lineEl = surface.querySelector('.superdoc-line') as HTMLElement;
+    const tabEl = surface.querySelector('.superdoc-tab') as HTMLElement;
+
+    pageElement.getBoundingClientRect = vi.fn(() => createRect(0, 0, 612, 792));
+    lineEl.getBoundingClientRect = vi.fn(() => createRect(40, 100, 500, 16));
+    tabEl.getBoundingClientRect = vi.fn(() => createRect(120, 108, 48, 16));
+
+    const caret = manager.computeCaretRect(7);
+
+    expect(caret).not.toBe(null);
+    expect(caret).toMatchObject({
+      pageIndex: 1,
+      x: 168,
+      y: 900,
+    });
+  });
+
   it('activates header editing through the story-session manager without creating an overlay host', async () => {
     const pageElement = document.createElement('div');
     pageElement.dataset.pageIndex = '0';
